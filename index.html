@@ -1221,10 +1221,10 @@
         </label>
         <div class="itm-col">
           <span class="itm-label">Statut</span>
-          <button type="button" class="itm-toggle" id="m-itm" aria-pressed="false" disabled>ITM</button>
+          <button type="button" class="itm-toggle" id="m-itm" aria-pressed="false">ITM</button>
         </div>
       </div>
-      <div class="itm-note full">ITM coché automatiquement avec un gain. Décoche-le pour un bounty gagné hors des places payées.</div>
+      <div class="itm-note full">ITM se coche tout seul avec un gain ou si ta place est dans les payés. Coche-le à la main pour un ITM sans gain (freeroll), décoche-le pour un bounty hors des places payées.</div>
       <label class="full"><span>Commentaire <span class="opt">(facultatif)</span></span>
         <textarea id="m-note" rows="1" maxlength="500" placeholder="…" autocapitalize="sentences"></textarea>
         <span class="note-count" id="m-note-count" hidden></span>
@@ -1317,7 +1317,8 @@
   const gainOf = (t) => +t.gain || 0;
   const buyinOf = (t) => +t.buyin || 0;
   // ITM : il faut un gain ; coché par défaut, sauf si décoché (gain de bounty hors places payées)
-  const itmOf = (t) => gainOf(t) > 0 && t.itm !== false;
+  // ITM = case ITM cochée (possible sans gain : freeroll ITM sans argent) ; anciennes données sans la case : gain > 0
+  const itmOf = (t) => t.itm === true || (t.itm == null && gainOf(t) > 0);
   // Graphiques Progression et Bilan : 12 derniers tournois par défaut (lisibilité), le reste en glissant latéralement
   const DEFAULT_VISIBLE = 12;
   // Taux ITM : on peut ignorer (Préférences) les tournois avec moins de N joueurs payés.
@@ -2861,7 +2862,7 @@
     $('m-buyin').value = money(v.buyin);
     $('m-gain').value = money(v.gain);
     const g = parseGain(v.gain);
-    setItm(g > 0 && v.itm !== false, !(g > 0));
+    setItm(v.itm === true || (v.itm == null && g > 0), false);
     $('m-gain').dataset.prev = g > 0 ? '1' : '0';
     $('m-note').value = v.note || '';
     fitNote();
@@ -2910,7 +2911,7 @@
     if (paid > players) return { error: 'Il ne peut pas y avoir plus de joueurs payés que de joueurs.' };
     if (isNaN(buyin) || buyin < 0) return { error: 'Le buy-in doit être un montant positif (ex. 10,50).' };
     if (isNaN(gain) || gain < 0) return { error: 'Le gain doit être un montant positif (ex. 125,50).' };
-    return { value: { name: String(v.name || '').trim().slice(0, 60), date: v.date, platform: v.platform, players, place, paid, stack, itm: gain > 0 && !!v.itm, buyin, gain, note: String(v.note || '').trim().slice(0, 500) } };
+    return { value: { name: String(v.name || '').trim().slice(0, 60), date: v.date, platform: v.platform, players, place, paid, stack, itm: !!v.itm, buyin, gain, note: String(v.note || '').trim().slice(0, 500) } };
   }
   function updatePreview() {
     const v = readFields();
@@ -2920,7 +2921,7 @@
     const net = isNaN(g) || isNaN(bi) ? null : Math.round((g - bi) * 100) / 100;
     $('m-preview').innerHTML = `Résultat : <strong>${top}</strong>` +
       (net !== null && (g || bi) ? ` · Bilan : <strong class="${eurCls(net)}">${fmtNet(net)}</strong>` : '') +
-      (g > 0 && v.itm ? ' <span class="badge">ITM</span>' : '') +
+      (v.itm ? ' <span class="badge">ITM</span>' : '') +
       paidInfoHtml(players, place, parseInt(v.paid, 10), 'pv-paid');
   }
   // « 800 payés (14,8 %) · dans les places payées ✓ » ou « · à 12 places de l'ITM »
@@ -3077,18 +3078,20 @@
     $('m-itm').setAttribute('aria-pressed', String(!!on));
     $('m-itm').disabled = !!disabled;
   }
-  // Gain saisi : ITM se coche tout seul quand le gain passe de 0 à un montant ; sans gain, ITM est impossible
+  // Gain saisi : ITM se coche tout seul quand le gain passe de 0 à un montant, et se décoche si le gain est effacé.
+  // ITM reste cochable à la main sans gain (freeroll : ITM sans argent)
   $('m-gain').addEventListener('input', () => {
     const has = parseGain($('m-gain').value) > 0;
     const had = $('m-gain').dataset.prev === '1';
-    if (!has) setItm(false, true);
-    else if (!had) setItm(true, false);
+    if (!has && had) setItm(false, false);
+    else if (has && !had) setItm(true, false);
     $('m-gain').dataset.prev = has ? '1' : '0';
   });
-  // Places payées connues : avec un gain, ITM = place finale ≤ nombre de payés (gain de bounty hors des places → décoché)
+  // Places payées connues : ITM = place finale ≤ nombre de payés, avec ou sans gain
+  // (freeroll ITM sans argent → coché ; bounty gagné hors des places → décoché)
   function autoItmFromPaid() {
     const paid = parseInt($('m-paid').value, 10), place = parseInt($('m-place').value, 10);
-    if (parseGain($('m-gain').value) > 0 && paid >= 1 && place >= 1) setItm(place <= paid, false);
+    if (paid >= 1 && place >= 1) setItm(place <= paid, false);
   }
   ['m-paid', 'm-place', 'm-gain'].forEach(id => $(id).addEventListener('input', autoItmFromPaid));
   $('m-itm').addEventListener('click', () => {
@@ -3318,7 +3321,7 @@
       while (seen.has(id)) id = newId() + i;
       seen.add(id);
       return { id, name: typeof t.name === 'string' ? t.name.trim().slice(0, 60) : '', date, platform, players, place,
-               paid, stack, itm: gain > 0 && t.itm !== false, buyin, gain,
+               paid, stack, itm: t.itm === true || (t.itm == null && gain > 0), buyin, gain,
                note: typeof t.note === 'string' ? t.note.trim().slice(0, 500) : '', created: +t.created || Date.now() + i };
     }).filter(Boolean);
   }
