@@ -213,7 +213,7 @@
   /* En-tête de la carte « Progression » avec le filtre à droite */
   .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
   .card-head h2 { margin: 0; }
-  /* Bouton discret « 12 derniers » (carte Progression), visible seulement si le graphique a été zoomé ou déplacé */
+  /* Bouton discret « 15 derniers » (carte Progression), visible seulement si le graphique a été zoomé ou déplacé */
   .view-reset { -webkit-appearance: none; appearance: none; display: inline-flex; align-items: center; gap: 4px; flex: none;
                 height: 26px; padding: 0 9px; border-radius: 13px; border: 1px solid var(--border); background: transparent;
                 color: var(--text-2); font: inherit; font-size: .74rem; font-weight: 600; cursor: pointer; }
@@ -388,6 +388,11 @@
   [data-key="bilan"] .card-head { margin-bottom: 4px; }
   .bilan-box { position: relative; height: 140px; touch-action: pan-y; }
   .bilan-box .empty { padding: 40px 10px; }
+  /* Progression globale (une valeur par semaine) */
+  .wk-box { height: 105px; }   /* graphique abaissé (160 → 105 px) pour prendre moins de place */
+  .wk-box + .bilan-info { white-space: normal; margin: 8px 0 0; }
+  .wk-sw { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--gold); position: relative; vertical-align: middle; }
+  .wk-sw::after { content: ''; position: absolute; left: 5px; top: -4px; width: 6px; height: 6px; border-radius: 50%; background: var(--gold); }
   [data-key="bilan"] .hero { margin: 6px 0 10px; }
   .bilan-info { color: var(--muted); font-size: .74rem; margin-bottom: 8px; min-height: 1.2em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
   .bilan-info b { font-weight: 650; }
@@ -883,11 +888,28 @@
     <div class="cmp2" id="cmp"></div>
   </div>
 
+  <!-- Progression globale : place moyenne par semaine -->
+  <div class="card" data-key="weekly">
+    <div class="card-head">
+      <h2 class="fold"><span class="chev" aria-hidden="true">›</span>Progression globale</h2>
+      <span class="cmp-vs" id="wk-count"></span>
+    </div>
+    <div class="legend">
+      <span><span class="wk-sw"></span>Place moyenne de la semaine</span>
+      <span><span class="dash"></span>Moyenne</span>
+    </div>
+    <div class="bilan-box wk-box">
+      <canvas id="wk-chart" aria-label="Place moyenne par semaine"></canvas>
+      <div class="empty" id="wk-empty" hidden>Ajoute des tournois pour voir ta progression semaine après semaine.</div>
+    </div>
+    <div class="bilan-info" id="wk-info"></div>
+  </div>
+
   <div class="card" data-key="progression">
     <div class="card-head">
       <h2 class="fold"><span class="chev" aria-hidden="true">›</span>Progression</h2>
-      <button type="button" class="view-reset" id="view-reset" hidden aria-label="Revenir aux 12 derniers tournois">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>12 derniers
+      <button type="button" class="view-reset" id="view-reset" hidden aria-label="Revenir aux 15 derniers tournois">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>15 derniers
       </button>
     </div>
     <div class="legend">
@@ -1319,8 +1341,9 @@
   // ITM : il faut un gain ; coché par défaut, sauf si décoché (gain de bounty hors places payées)
   // ITM = case ITM cochée (possible sans gain : freeroll ITM sans argent) ; anciennes données sans la case : gain > 0
   const itmOf = (t) => t.itm === true || (t.itm == null && gainOf(t) > 0);
-  // Graphiques Progression et Bilan : 12 derniers tournois par défaut (lisibilité), le reste en glissant latéralement
-  const DEFAULT_VISIBLE = 12;
+  // Progression et Bilan : 15 derniers tournois par défaut (lisibilité), le reste en glissant latéralement
+  const DEFAULT_VISIBLE = 15;
+  const PROG_VISIBLE = DEFAULT_VISIBLE;
   // Taux ITM : on peut ignorer (Préférences) les tournois avec moins de N joueurs payés.
   // Par défaut N = 2 : seuls les tournois à 1 seule place payée sont ignorés. 0 = tout compte.
   const itmCounted = (t) => !(ui.itmMinOn && ui.itmMinPaid > 1 && t.paid && t.paid < ui.itmMinPaid);   // interrupteur des Filtres
@@ -1406,6 +1429,7 @@
     renderBulk();
     renderDetail(list);
     renderCompare(list);
+    renderWeekly(list, quick);
     renderBilan(list, quick);
     renderFieldSizes(list);
     renderNames(list);
@@ -1736,10 +1760,135 @@
   }
 
   // ---------- Courbe du bilan cumulé ----------
+  // ---------- Progression globale : place moyenne par semaine ----------
+  // Une valeur par semaine (lundi → dimanche) où au moins un tournoi a été joué : moyenne des top % de la semaine.
+  // Axe inversé comme le graphique Progression (plus haut = meilleur). Toucher un point : détail de la semaine.
+  let wkChart = null, wkSel = null, lastWkList = [];
+  const mondayOf = (d) => {
+    const dt = new Date(d + 'T00:00:00');
+    dt.setDate(dt.getDate() - ((dt.getDay() + 6) % 7));
+    return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0');
+  };
+  // Numéro de semaine ISO (S1 à S53), comme sur les calendriers français
+  const isoWeek = (d) => {
+    const dt = new Date(d + 'T00:00:00');
+    dt.setDate(dt.getDate() + 3 - ((dt.getDay() + 6) % 7));            // jeudi de la même semaine
+    const jan4 = new Date(dt.getFullYear(), 0, 4);
+    return 1 + Math.round(((dt - jan4) / 86400000 - 3 + ((jan4.getDay() + 6) % 7)) / 7);
+  };
+  function weeksOf(list) {
+    const map = new Map();
+    list.forEach(t => {
+      const k = mondayOf(t.date);
+      const w = map.get(k) || { monday: k, items: [] };
+      w.items.push(t); map.set(k, w);
+    });
+    return [...map.values()].sort((a, b) => a.monday.localeCompare(b.monday))
+      .map(w => Object.assign(w, { avg: w.items.reduce((s, t) => s + ratio(t), 0) / w.items.length }));
+  }
+  const WEEKS_SHOWN = 52;                     // seulement les 52 dernières semaines (semaine en cours comprise)
+  function renderWeekly(list, quick) {
+    lastWkList = list;
+    const now = new Date();
+    const from = new Date(mondayOf(now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0')) + 'T00:00:00');
+    from.setDate(from.getDate() - 7 * (WEEKS_SHOWN - 1));
+    const fromKey = from.getFullYear() + '-' + String(from.getMonth() + 1).padStart(2, '0') + '-' + String(from.getDate()).padStart(2, '0');
+    const older = list.filter(t => t.date < fromKey).length;
+    list = list.filter(t => t.date >= fromKey);
+    const weeks = weeksOf(list);
+    const canvas = $('wk-chart');
+    $('wk-count').textContent = weeks.length ? `${weeks.length} semaine${weeks.length > 1 ? 's' : ''} sur 52` : '';
+    $('wk-empty').hidden = weeks.length > 0;
+    $('wk-empty').textContent = older && !list.length ? 'Aucun tournoi sur les 52 dernières semaines.'
+      : tournaments.length && !list.length ? 'Aucun tournoi ne correspond aux filtres.'
+      : 'Ajoute des tournois pour voir ta progression semaine après semaine.';
+    canvas.style.display = weeks.length ? 'block' : 'none';
+    if (wkSel != null && !weeks.some(w => w.monday === wkSel)) wkSel = null;
+    const avgAll = list.length ? list.reduce((s, t) => s + ratio(t), 0) / list.length : 0;   // moyenne des 52 semaines
+    const wkLabel = (m) => { const e = new Date(m + 'T00:00:00'); e.setDate(e.getDate() + 6);
+      return `${fmtShort(m)} – ${e.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }).replace('.', '')}`; };
+    const nT = (n) => `${n} tournoi${n > 1 ? 's' : ''}`;
+    // Ligne d'info : semaine touchée, sinon dernière semaine comparée à la précédente
+    const info = $('wk-info');
+    const sel = weeks.find(w => w.monday === wkSel);
+    if (sel) {
+      info.innerHTML = `<span class="sel">S${isoWeek(sel.monday)} (${wkLabel(sel.monday)}) · ${nT(sel.items.length)} · <b>Top ${fmtPct(sel.avg)}</b></span>`;
+    } else if (weeks.length) {
+      const last = weeks[weeks.length - 1], prev = weeks[weeks.length - 2];
+      let cmp = '';
+      if (prev) {
+        const d = Math.round(prev.avg - last.avg);         // positif = mieux (place plus haute)
+        cmp = d === 0 ? ' · = semaine d\'avant' : ` · <b class="${d > 0 ? 'gold' : 'neg'}">${d > 0 ? '▲' : '▼'} ${Math.abs(d)} pt${Math.abs(d) > 1 ? 's' : ''}</b> vs semaine d'avant`;
+      }
+      info.innerHTML = `Dernière semaine <b>Top ${fmtPct(last.avg)}</b> (${nT(last.items.length)})${cmp} · touche un point`;
+    } else info.textContent = '';
+
+    if (!window.Chart && weeks.length) {
+      $('wk-empty').hidden = false; $('wk-empty').textContent = 'Le graphique nécessite une connexion internet.';
+      canvas.style.display = 'none';
+    }
+    if (!window.Chart || !weeks.length) { if (wkChart && !weeks.length) { wkChart.destroy(); wkChart = null; } return; }
+
+    const gold = css('--gold'), surface = css('--surface');
+    const small = weeks.length > 30;
+    const selI = weeks.findIndex(w => w.monday === wkSel);
+    const vals = weeks.map(w => Math.round(w.avg * 10) / 10);
+    const maxV = Math.max(...vals, avgAll);
+    const data = {
+      labels: weeks.map(w => 'S' + isoWeek(w.monday)),
+      datasets: [{
+        label: 'Place moyenne de la semaine',
+        data: vals,
+        order: 0,
+        clip: false,
+        borderColor: gold, borderWidth: 1.25, tension: 0.25,   // trait fin, comme le graphique Progression
+        pointBackgroundColor: gold, pointBorderColor: surface, pointBorderWidth: 1,
+        pointRadius: vals.map((_, i) => i === selI ? 5 : (small ? 1.75 : 2.75)),
+        pointHoverRadius: vals.map((_, i) => i === selI ? 5 : (small ? 1.75 : 2.75)),
+        pointHitRadius: 16
+      }, {
+        label: 'Moyenne',
+        data: vals.map(() => Math.round(avgAll * 10) / 10),
+        order: 2,                                   // même trait que la moyenne du graphique Progression
+        borderColor: css('--avg') + '80', borderWidth: 0.75, borderDash: [5, 4],
+        pointRadius: 0, pointHitRadius: 0, fill: false
+      }]
+    };
+    const options = {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: quick ? false : { duration: 250 },
+      events: ['click'],
+      interaction: { mode: 'nearest', axis: 'x', intersect: false },
+      layout: { padding: { top: 8, right: 8, left: 4, bottom: 2 } },
+      plugins: { legend: { display: false }, tooltip: { enabled: false } },
+      onClick: (evt, _els, ch) => {
+        const hit = ch.getElementsAtEventForMode(evt, 'nearest', { axis: 'x', intersect: false }, false)[0];
+        const w = hit && weeks[hit.index];
+        wkSel = w && w.monday !== wkSel ? w.monday : null;
+        renderWeekly(lastWkList, true);
+      },
+      scales: {
+        y: {
+          reverse: true,                      // 0 % en haut : plus haut = meilleure place
+          min: 0, suggestedMax: Math.min(100, Math.ceil(maxV / 10) * 10 + 5),
+          grid: { color: css('--grid') }, border: { display: false },
+          ticks: { color: css('--text-2'), font: { size: 10 }, maxTicksLimit: 4, callback: v => v + ' %' }
+        },
+        x: {
+          grid: { display: false },
+          ticks: { color: css('--text-2'), font: { size: 10 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 5 }
+        }
+      }
+    };
+    if (wkChart) { wkChart.data = data; wkChart.options = options; wkChart.update(quick ? 'none' : undefined); }
+    else wkChart = new Chart(canvas, { type: 'line', data, options });
+  }
+
   let bilanChart = null;
   let bilanSelId = ui.bilanSelId || null;
   let lastBilanList = [];
-  // Fenêtre du bilan : 12 derniers tournois par défaut, défilement latéral pour les précédents
+  // Fenêtre du bilan : 15 derniers tournois par défaut, défilement latéral pour les précédents
   function bilanWindow(n) {
     const count = Math.min(n, DEFAULT_VISIBLE);
     const end = ui.bilanEnd == null ? n - 1 : Math.max(count - 1, Math.min(n - 1, ui.bilanEnd));
@@ -2163,7 +2312,7 @@
       saveUI();
       render(true);
       // Les graphiques réapparus reprennent leur taille
-      if (!ui.collapsed[key]) requestAnimationFrame(() => { if (chart) chart.resize(); if (bilanChart) bilanChart.resize(); });
+      if (!ui.collapsed[key]) requestAnimationFrame(() => { if (chart) chart.resize(); if (bilanChart) bilanChart.resize(); if (wkChart) wkChart.resize(); });
     };
     h.addEventListener('click', toggle);
     h.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
@@ -2184,7 +2333,7 @@
       const byKey = Object.fromEntries(cardEls().map(c => [c.dataset.key, c]));
       const keys = order.filter(k => byKey[k]);
       // Nouvelle carte absente de l'ordre enregistré : on l'insère à sa place par défaut
-      const DEFAULT = ['kpi', 'compare', 'progression', 'bilan', 'field', 'names', 'stack', 'depth', 'dist', 'series'];
+      const DEFAULT = ['kpi', 'compare', 'weekly', 'progression', 'bilan', 'field', 'names', 'stack', 'depth', 'dist', 'series'];
       Object.keys(byKey).filter(k => !keys.includes(k)).forEach(k => {
         const prev = DEFAULT.slice(0, DEFAULT.indexOf(k)).reverse().find(p => keys.includes(p));
         keys.splice(prev ? keys.indexOf(prev) + 1 : 0, 0, k);
@@ -2271,7 +2420,7 @@
       ui.cardOrder = cardEls().map(c => c.dataset.key);
       saveUI();
       keepDetailUnderChart();
-      requestAnimationFrame(() => { if (chart) chart.resize(); if (bilanChart) bilanChart.resize(); });
+      requestAnimationFrame(() => { if (chart) chart.resize(); if (bilanChart) bilanChart.resize(); if (wkChart) wkChart.resize(); });
     }
 
     // ----- Tactile -----
@@ -2315,6 +2464,7 @@
   const CARD_NAMES = {
     kpi: ['Chiffres clés', 'Tournois, place, meilleur, ITM'],
     compare: ['Ce mois-ci', 'Comparaison avec le mois dernier'],
+    weekly: ['Progression globale', 'Place moyenne semaine par semaine'],
     progression: ['Progression', 'Graphique des places'],
     bilan: ['Bilan cumulé', 'Bilan, gains, buy-ins et courbe de ton argent'],
     field: ['Par taille de field', 'Petits, moyens, gros tournois'],
@@ -2378,7 +2528,7 @@
     $('f-reset').disabled = !filtersActive();
   }
   function applyFilters() {
-    ui.view = { count: null, end: null };   // nouvelle sélection : retour aux 12 derniers
+    ui.view = { count: null, end: null };   // nouvelle sélection : retour aux 15 derniers
     ui.bilanEnd = null;
     saveUI(); render(true); renderFilters();
   }
@@ -2393,7 +2543,7 @@
     ui.filterOpen = false;
     if (!anyModalOpen()) unlockScroll();
     saveUI();
-    requestAnimationFrame(() => { if (chart) chart.resize(); if (bilanChart) bilanChart.resize(); });
+    requestAnimationFrame(() => { if (chart) chart.resize(); if (bilanChart) bilanChart.resize(); if (wkChart) wkChart.resize(); });
   }
   $('filter-btn').addEventListener('click', openFilters);
   $('f-close').addEventListener('click', closeFilters);
@@ -2442,7 +2592,7 @@
     ui.prefOpen = false;
     if (!anyModalOpen()) unlockScroll();
     saveUI();
-    requestAnimationFrame(() => { if (chart) chart.resize(); if (bilanChart) bilanChart.resize(); });
+    requestAnimationFrame(() => { if (chart) chart.resize(); if (bilanChart) bilanChart.resize(); if (wkChart) wkChart.resize(); });
   }
   $('pref-btn').addEventListener('click', openPref);
   $('all-hidden-btn').addEventListener('click', openPref);
@@ -2470,7 +2620,7 @@
   $('p-order').addEventListener('click', () => {
     ui.cardOrder = null; saveUI();
     const wrap = $('wrap');
-    ['kpi', 'compare', 'progression', 'bilan', 'field', 'names', 'stack', 'depth', 'dist', 'series'].forEach(k => {
+    ['kpi', 'compare', 'weekly', 'progression', 'bilan', 'field', 'names', 'stack', 'depth', 'dist', 'series'].forEach(k => {
       const c = document.querySelector(`#wrap > .card[data-key="${k}"]`);
       if (c) wrap.appendChild(c);
     });
@@ -2528,14 +2678,14 @@
   function computeWindow(list) {
     const total = list.length;
     const minC = Math.min(MIN_VISIBLE, total);
-    let count = ui.view.count == null ? Math.min(total, DEFAULT_VISIBLE)
+    let count = ui.view.count == null ? Math.min(total, PROG_VISIBLE)
       : ui.view.count === 'all' ? total
       : Math.max(minC, Math.min(total, ui.view.count));
     let end = ui.view.end == null ? total - 1 : Math.max(count - 1, Math.min(total - 1, ui.view.end));
     return { start: end - count + 1, end, count, total };
   }
   function updateZoomBar(w) {
-    // « 12 derniers » : seulement quand la vue n'est plus celle par défaut (zoom ou défilement)
+    // « 15 derniers » : seulement quand la vue n'est plus celle par défaut (zoom ou défilement)
     $('view-reset').hidden = !w.total || (ui.view.count == null && ui.view.end == null);
     const show = w.total > MIN_VISIBLE;
     $('zoom-bar').hidden = !show;
@@ -2554,8 +2704,8 @@
     if (!total) return;
     count = Math.max(Math.min(MIN_VISIBLE, total), Math.min(total, Math.round(count)));
     end = Math.max(count - 1, Math.min(total - 1, Math.round(end)));
-    // null = vue par défaut (12 derniers) ; 'all' = tout afficher (zoom arrière complet)
-    const vCount = count === Math.min(total, DEFAULT_VISIBLE) ? null : count >= total ? 'all' : count;
+    // null = vue par défaut (15 derniers) ; 'all' = tout afficher (zoom arrière complet)
+    const vCount = count === Math.min(total, PROG_VISIBLE) ? null : count >= total ? 'all' : count;
     ui.view = { count: vCount, end: end >= total - 1 ? null : end };
     saveUI();
     renderChart(lastChartList, quick);
@@ -2993,7 +3143,7 @@
   // Safari iOS ne prévient pas toujours le graphique à la fin de la rotation :
   // on le redimensionne tout de suite, puis une fois l'animation de rotation terminée.
   let refitTimer = null;
-  function refitCharts() { if (chart) chart.resize(); if (bilanChart) bilanChart.resize(); }
+  function refitCharts() { if (chart) chart.resize(); if (bilanChart) bilanChart.resize(); if (wkChart) wkChart.resize(); }
   function onViewportChange() {
     clearTimeout(refitTimer);
     requestAnimationFrame(refitCharts);
