@@ -436,6 +436,13 @@
   .ftable > div { border-radius: 12px; padding: 8px 7px; background: var(--bg); min-width: 0; }
   .ftable .f-best-col { background: color-mix(in srgb, var(--gold) 12%, var(--bg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gold) 55%, transparent); }
   .ftable .f-none { opacity: .55; }
+  /* Tuile touchable : ouvre la liste de ses tournois */
+  .ftable .f-tap { cursor: pointer; -webkit-tap-highlight-color: transparent; transition: transform .12s ease; }
+  .ftable .f-tap:active { transform: scale(.97); }
+  .ftable .f-tap .f-count::after { content: ' ›'; color: var(--gold); font-weight: 700; }
+  .dp-legend .dp-tap { cursor: pointer; -webkit-tap-highlight-color: transparent; border-radius: 8px; transition: transform .12s ease; }
+  .dp-legend .dp-tap:active { transform: scale(.95); }
+  .dp-legend .dp-tap b::after { content: ' ›'; color: var(--gold); font-weight: 700; font-size: .8em; }
   .f-name { font-weight: 700; font-size: .82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .f-star { color: var(--gold); font-size: .8rem; }
   .f-range { color: var(--muted); font-size: .68rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1144,6 +1151,21 @@
 </div>
 
 <!-- Fenêtre modale : mes tournois -->
+<!-- Tournois d'une tranche de taille de field (ouverte en touchant une tuile de « Par taille de field ») -->
+<div class="modal-backdrop" id="grp-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="g-title">
+    <div class="grabber" aria-hidden="true"></div>
+    <div class="modal-head">
+      <span></span>
+      <h2 id="g-title">Tournois</h2>
+      <button type="button" class="link strong" id="g-close">OK</button>
+    </div>
+    <div class="modal-sub" id="g-sub"></div>
+    <ul class="list" id="g-list"></ul>
+    <div class="empty" id="g-empty" hidden>Aucun tournoi dans cette tranche.</div>
+  </div>
+</div>
+
 <div class="modal-backdrop" id="list-modal" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="l-title">
     <div class="grabber" aria-hidden="true"></div>
@@ -1432,6 +1454,7 @@
     renderWeekly(list, quick);
     renderBilan(list, quick);
     renderFieldSizes(list);
+    renderGroup(list);
     renderNames(list);
     renderStacks(list);
     renderDepth(list);
@@ -2008,9 +2031,10 @@
     // Meilleure tranche = meilleure place moyenne (seulement s'il y a au moins 2 tranches à comparer)
     const bestAvg = filled.length > 1 ? Math.min(...filled.map(c => c.s.avg)) : null;
     const eur = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + fmtEur(Math.abs(v) >= 100 ? Math.round(Math.abs(v)) : Math.abs(v));
-    $('field-table').innerHTML = cols.map(({ f, s }) => {
+    $('field-table').innerHTML = cols.map(({ f, s }, i) => {
       const best = s && s.avg === bestAvg;
-      return `<div class="${best ? 'f-best-col' : ''}${s ? '' : ' f-none'}">
+      const tap = s ? ` f-tap" data-grp="f${i}" role="button" tabindex="0" aria-label="Voir les tournois ${f.label.toLowerCase()} (${f.long} joueurs)` : '';
+      return `<div class="${best ? 'f-best-col' : ''}${s ? '' : ' f-none'}${tap}">
         <div class="f-name">${f.label}${best ? ' <span class="f-star">★</span>' : ''}</div>
         <div class="f-range">${f.sub}</div>
         <div class="f-big">${s ? fmtPct(s.avg) : '–'}</div>
@@ -2021,9 +2045,70 @@
     }).join('');
     const best = filled.length > 1 ? filled.find(c => c.s.avg === bestAvg) : null;
     $('field-hint').textContent = !list.length ? 'Ajoute des tournois pour voir tes résultats par taille de field.'
-      : best ? 'Grand chiffre = place moyenne (top %) · ★ = la meilleure · k = 1 000 joueurs.'
-      : 'Grand chiffre = place moyenne (top %) · k = 1 000 joueurs.';
+      : best ? 'Grand chiffre = place moyenne (top %) · ★ = la meilleure · k = 1 000 joueurs · touche une tranche pour voir ses tournois.'
+      : 'Grand chiffre = place moyenne (top %) · k = 1 000 joueurs · touche une tranche pour voir ses tournois.';
   }
+
+  // ---------- Liste des tournois d'un groupe (modale) ----------
+  // Groupes : tranches de « Par taille de field » (f0…f3) et catégories de « Places payées » (deep, mid, min, bub).
+  // Les catégories de Places payées suivent les mêmes règles que la carte (profondeur parmi les payés, bulle).
+  const depthCat = (t) => { const d = depthOf(t); return d == null ? null : d <= 20 ? 'deep' : d > 80 ? 'min' : 'mid'; };
+  const GROUPS = Object.assign(
+    Object.fromEntries(FIELD_SIZES.map((f, i) => ['f' + i, { title: `${f.label} · ${f.sub}`, desc: `de ${f.long} joueurs`, test: t => f.test(t.players) }])),
+    {
+      deep: { title: 'Max-cash', desc: 'dans le top 20 % des payés', test: t => depthCat(t) === 'deep' },
+      mid: { title: 'Milieu', desc: 'entre max-cash et min-cash', test: t => depthCat(t) === 'mid' },
+      min: { title: 'Min-cash', desc: 'dans les 20 % derniers payés', test: t => depthCat(t) === 'min' },
+      bub: { title: 'Bulle', desc: 'sortis dans les 10 % de places juste avant l\'ITM', test: t => t.paid <= t.players && isBubble(t) }
+    });
+  let grpKey = null;                          // groupe ouvert, non mémorisé
+  function renderGroup(list) {
+    if (grpKey == null || !GROUPS[grpKey]) return;
+    const g = GROUPS[grpKey];
+    const rows = list.filter(g.test).sort(SORTS.recent);
+    const s = periodStats(rows);
+    $('g-title').textContent = g.title;
+    $('g-sub').innerHTML = s
+      ? `${s.count} tournoi${s.count > 1 ? 's' : ''} ${g.desc} · moyenne <b>Top ${fmtPct(s.avg)}</b> · ITM <b>${s.itm != null ? Math.round(s.itm) + ' %' : '–'}</b> · <b class="${eurCls(s.net)}">${fmtNet(s.net)}</b>`
+      : `Tournois ${g.desc}`;
+    $('g-list').innerHTML = rows.map(t => itemHtml(t, esc)).join('');
+    $('g-empty').hidden = rows.length > 0;
+    $('g-empty').textContent = 'Plus aucun tournoi dans ce groupe.';
+  }
+  function openGroup(key) {
+    grpKey = key;
+    renderGroup(visible());
+    lockScroll();
+    $('grp-modal').hidden = false;
+    $('grp-modal').querySelector('.modal').scrollTop = 0;
+  }
+  function closeGroup() {
+    $('grp-modal').hidden = true;
+    grpKey = null;
+    if (!anyModalOpen()) unlockScroll();
+  }
+  // Tuiles de taille de field et légende de Places payées : toucher → liste des tournois
+  ['field-table', 'depth'].forEach(id => {
+    $(id).addEventListener('click', e => {
+      const tile = e.target.closest('[data-grp]');
+      if (tile) openGroup(tile.dataset.grp);
+    });
+    $(id).addEventListener('keydown', e => {
+      const tile = e.target.closest('[data-grp]');
+      if (tile && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openGroup(tile.dataset.grp); }
+    });
+  });
+  $('g-close').addEventListener('click', closeGroup);
+  $('grp-modal').addEventListener('click', e => { if (e.target === $('grp-modal')) closeGroup(); });
+  $('g-list').addEventListener('click', e => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    if (btn.dataset.edit) openModal('edit', btn.dataset.edit);
+    if (btn.dataset.del) {
+      const t = tournaments.find(x => x.id === btn.dataset.del);
+      if (t) askDelete(t);
+    }
+  });
 
   // ---------- Profondeur dans l'argent ----------
   // Pour les tournois ITM dont on connaît les joueurs payés : position parmi les payés
@@ -2047,12 +2132,15 @@
     const best = items.reduce((b, t) => depthOf(t) < depthOf(b) ? t : b);
     const pct = (n) => Math.round(n / depths.length * 100);
     const avgGain = items.reduce((s, t) => s + gainOf(t), 0) / items.length;
+    // Catégorie touchable (si elle contient au moins un tournoi) : ouvre la liste de ses tournois
+    const tap = (k, n, lbl) => n ? ` class="dp-tap" data-grp="${k}" role="button" tabindex="0" aria-label="Voir les tournois ${lbl}"` : '';
     return `
       <div class="dp-sec dp-sec-row"><span>Profondeur quand tu es ITM</span>
         <button type="button" class="info-btn" aria-label="Explications" aria-expanded="false" data-info>i</button></div>
       <div class="dp-info" hidden>
         <p><b>Max-cash</b> = top 20 % des payés · <b>Min-cash</b> = dernier 20 % des payés · <b>Milieu</b> = entre les deux.</p>
         <p><b>Bulle</b> = sorti dans les 10 % de places juste avant l'ITM.</p>
+        <p>Touche Max-cash, Milieu, Min-cash ou Bulle pour voir la liste de ces tournois.</p>
         <p>La barre range tous les tournois où les « joueurs payés » sont connus, de la 1re place à l'élimination tôt.${itmCount > items.length ? ` ${itmCount - items.length} ITM sans « joueurs payés » ne sont pas comptés.` : ''}</p>
       </div>
       <div class="dp-top">
@@ -2062,10 +2150,10 @@
       </div>
       %%BAR%%
       <div class="dp-legend${bub ? ' dp-legend4' : ''}">
-        <div><i class="i-deep"></i>Max-cash<b>${deep} <small>${pct(deep)} %</small></b></div>
-        <div><i class="i-mid"></i>Milieu<b>${mid} <small>${pct(mid)} %</small></b></div>
-        <div><i class="i-min"></i>Min-cash<b>${min} <small>${pct(min)} %</small></b></div>
-        ${bub ? `<div><i class="i-bub"></i>Bulle<b class="${bub.n ? 'neg' : ''}">${bub.n} <small>${bub.rate} %</small></b></div>` : ''}
+        <div${tap('deep', deep, 'Max-cash')}><i class="i-deep"></i>Max-cash<b>${deep} <small>${pct(deep)} %</small></b></div>
+        <div${tap('mid', mid, 'Milieu')}><i class="i-mid"></i>Milieu<b>${mid} <small>${pct(mid)} %</small></b></div>
+        <div${tap('min', min, 'Min-cash')}><i class="i-min"></i>Min-cash<b>${min} <small>${pct(min)} %</small></b></div>
+        ${bub ? `<div${tap('bub', bub.n, 'Bulle')}><i class="i-bub"></i>Bulle<b class="${bub.n ? 'neg' : ''}">${bub.n} <small>${bub.rate} %</small></b></div>` : ''}
       </div>`;
   }
 
@@ -2840,14 +2928,15 @@
     $('l-count').textContent = words.length ? `${rows.length} résultat${rows.length > 1 ? 's' : ''} sur ${list.length}` : '';
     $('list-empty').hidden = rows.length > 0;
     $('list-empty').textContent = list.length ? 'Aucun tournoi ne correspond à ta recherche.' : tournaments.length ? 'Aucun tournoi ne correspond aux filtres.' : 'Aucun tournoi enregistré.';
-    rows.forEach(t => {
-      const n = netOf(t);
-      const li = document.createElement('li');
-      li.className = 'item';
-      li.innerHTML = `
+    ul.innerHTML = rows.map(t => itemHtml(t, hl)).join('');
+  }
+  // Une ligne de tournoi (Mes tournois, tournois d'une tranche de field) ; mark = surlignage de la recherche
+  function itemHtml(t, mark) {
+    const n = netOf(t);
+    return `<li class="item">
         <div>
-          <div class="top"><span class="dot" style="background:${color(t.platform)}"></span><span class="t-name">${hl(t.name || t.platform)}</span>${itmOf(t) ? ' <span class="badge">ITM</span>' : ''}</div>
-          <div class="meta">${t.name ? hl(t.platform) + ' · ' : ''}${hl(fmtDate(t.date))}</div>
+          <div class="top"><span class="dot" style="background:${color(t.platform)}"></span><span class="t-name">${mark(t.name || t.platform)}</span>${itmOf(t) ? ' <span class="badge">ITM</span>' : ''}</div>
+          <div class="meta">${t.name ? mark(t.platform) + ' · ' : ''}${mark(fmtDate(t.date))}</div>
           <div class="meta">${fmtInt(t.place)} / ${fmtInt(t.players)}${buyinOf(t) ? ' · BI ' + fmtEur(buyinOf(t)) : ''}</div>
         </div>
         <div class="right">
@@ -2857,9 +2946,8 @@
         <div class="row-actions">
           <button class="mini-btn" data-edit="${t.id}" aria-label="Modifier">${ICON_EDIT}</button>
           <button class="mini-btn del" data-del="${t.id}" aria-label="Supprimer">${ICON_DEL}</button>
-        </div>`;
-      ul.appendChild(li);
-    });
+        </div>
+      </li>`;
   }
 
   const ICON_EDIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
@@ -3092,7 +3180,7 @@
     document.body.classList.add('modal-open');
   }
   function anyModalOpen() {
-    return ['modal', 'list-modal', 'backup-modal', 'pref-modal', 'filter-modal'].some(id => !$(id).hidden);
+    return ['modal', 'list-modal', 'grp-modal', 'backup-modal', 'pref-modal', 'filter-modal'].some(id => !$(id).hidden);
   }
   function unlockScroll() {
     if (lockedScroll === null) return;
@@ -3292,6 +3380,7 @@
     else if (!$('backup-modal').hidden) closeBackup();
     else if (!$('pref-modal').hidden) closePref();
     else if (!$('filter-modal').hidden) closeFilters();
+    else if (!$('grp-modal').hidden) closeGroup();
     else if (!$('list-modal').hidden) closeList();
   });
 
